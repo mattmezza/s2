@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.1 — 2026-12-16
+
+- Scale editor controls, labels, dialogs, and selection handles using the X11 session DPI. Fractional scaling and compact window layouts keep their mouse targets aligned.
+- Keep exported screenshots at capture resolution across UI scales.
+
 ## v0.2.0 — 2026-11-26
 
 - Load editor settings from `$XDG_CONFIG_HOME/s2/config.ini` (`~/.config/s2/config.ini` by default) on startup. Move customizations from `config.h` to the matching INI sections.
