@@ -26,7 +26,7 @@ if f'## {tag}' not in (ROOT / 'CHANGELOG.md').read_text():
 run('gh', 'auth', 'status')
 run('make', '-j4')
 run('make', 'test-text', 'test-blur')
-for test in ('exit-codes.py', 'about.py', 'connectors.py', 'smoke.py'):
+for test in ('exit-codes.py', 'about.py', 'connectors.py', 'dpi.py', 'smoke.py'):
     run('python3', f'tests/{test}')
 run('make', 'site')
 run('python3', 'scripts/dist.py', '--version', version)

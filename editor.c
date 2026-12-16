@@ -104,6 +104,7 @@ struct editor_state {
 	int status_pad;
 	int win_w;
 	int win_h;
+	float session_scale;
 	float scale;
  float zoom;
 	int canvas_x;
@@ -794,9 +795,41 @@ if(ed->chromebuf) {XFreePixmap(ed->dpy,ed->chromebuf);ed->chromebuf=0;ed->chrome
 	return 0;
 }
 
-static int footer_height(const struct editor_state *ed) { return ed->win_w < 718 ? 88 : 44; }
-static int toolbar_rows(const struct editor_state *ed) { return ed->win_w < 900 ? 2 : 1; }
-static int toolbar_bottom(const struct editor_state *ed) { return 16 + 64 * toolbar_rows(ed); }
+#define MIN_WINDOW_WIDTH 400
+#define MIN_WINDOW_HEIGHT 320
+#define TOOLBAR_WIDTH 1016
+#define TOOLBAR_COMPACT_WIDTH 520
+#define TOOLBAR_Y 16
+#define TOOLBAR_HEIGHT 64
+#define FOOTER_HEIGHT 44
+
+static float ui_scale(const struct editor_state *ed)
+{
+	float scale = ed->session_scale > 0 ? ed->session_scale : 1;
+	float fit = fminf(ed->win_w / (float)MIN_WINDOW_WIDTH,
+			  ed->win_h / (float)MIN_WINDOW_HEIGHT);
+	return fminf(scale, fmaxf(1, fit));
+}
+
+static float ui_width(const struct editor_state *ed) { return ed->win_w / ui_scale(ed); }
+static float ui_height(const struct editor_state *ed) { return ed->win_h / ui_scale(ed); }
+static int footer_height(const struct editor_state *ed) { return ui_width(ed) < 718 ? 2 * FOOTER_HEIGHT : FOOTER_HEIGHT; }
+static float footer_top(const struct editor_state *ed) { return ui_height(ed) - footer_height(ed) - 16; }
+static int toolbar_rows(const struct editor_state *ed) { return ui_width(ed) < 900 ? 2 : 1; }
+static int toolbar_width(const struct editor_state *ed)
+{
+	return toolbar_rows(ed) == 2 ? TOOLBAR_COMPACT_WIDTH : TOOLBAR_WIDTH;
+}
+
+static float chrome_scale(const struct editor_state *ed)
+{
+	return fminf(1, (ui_width(ed) - 24) / toolbar_width(ed));
+}
+
+static float toolbar_bottom(const struct editor_state *ed)
+{
+	return TOOLBAR_Y + TOOLBAR_HEIGHT * toolbar_rows(ed) * chrome_scale(ed);
+}
 
 static void
 recalc_layout(struct editor_state *ed)
@@ -806,12 +839,19 @@ recalc_layout(struct editor_state *ed)
 	float sx;
 	float sy;
 	float s;
+	float density;
 
 	if (!ed || !ed->img) {
 		return;
 	}
+	density = ui_scale(ed);
 	draw_w = (int)(ed->win_w * 0.78f);
-	draw_h = ed->win_h - 210 - (toolbar_rows(ed)-1)*64 - (footer_height(ed)-44);
+	float top = toolbar_bottom(ed), bottom = footer_top(ed);
+	float top_gap = 106 + (toolbar_rows(ed) - 1) * TOOLBAR_HEIGHT - top;
+	float bottom_gap = 44;
+	float gap_scale = fminf(1, fmaxf(0, (bottom - top - 96) / (top_gap + bottom_gap)));
+	int canvas_top = lroundf((top + top_gap * gap_scale) * density);
+	draw_h = lroundf((bottom - bottom_gap * gap_scale) * density) - canvas_top;
 	if (draw_w < 1) {
 		draw_w = 1;
 	}
@@ -831,9 +871,10 @@ recalc_layout(struct editor_state *ed)
 	if (ed->canvas_w < 1) ed->canvas_w = 1;
 	if (ed->canvas_h < 1) ed->canvas_h = 1;
 	ed->canvas_x = (ed->win_w - ed->canvas_w) / 2;
-	ed->canvas_y = 106 + (toolbar_rows(ed)-1)*64 + (draw_h - ed->canvas_h) / 2;
-	if (ed->canvas_x < settings.window_padding) ed->canvas_x = settings.window_padding;
-	if (ed->canvas_y < settings.window_padding) ed->canvas_y = settings.window_padding;
+	ed->canvas_y = canvas_top + (draw_h - ed->canvas_h) / 2;
+	int padding = lroundf(settings.window_padding * density);
+	if (ed->canvas_x < padding) ed->canvas_x = padding;
+	if (ed->canvas_y < padding) ed->canvas_y = padding;
  ed->canvas_x+=ed->view_x;ed->canvas_y+=ed->view_y;
 }
 
@@ -2164,10 +2205,6 @@ static void adjust_tool_size(struct editor_state *ed, int delta)
 
 #define ROTATE_HANDLE_OFFSET 22
 #define ROTATE_HANDLE_RADIUS 7
-#define TOOLBAR_WIDTH 1016
-#define TOOLBAR_Y 16
-#define TOOLBAR_HEIGHT 64
-#define FOOTER_HEIGHT 44
 
 #include "assets/icons/masks.h"
 
@@ -2187,23 +2224,19 @@ static char *chrome_strings[192];
 static float chrome_sizes[192];
 static unsigned chrome_next;
 static cairo_surface_t *chrome_icons[8];
-static float chrome_scale(const struct editor_state *ed)
-{
-	return fminf(1.0f, (ed->win_w - 24.0f) / (toolbar_rows(ed)==2 ? 520 : TOOLBAR_WIDTH));
-}
 static int toolbar_left(const struct editor_state *ed)
 {
-	return (ed->win_w - (int)((toolbar_rows(ed)==2 ? 520 : TOOLBAR_WIDTH) * chrome_scale(ed))) / 2;
+	return ((int)ui_width(ed) - (int)(toolbar_width(ed) * chrome_scale(ed))) / 2;
 }
 static int footer_width(const struct editor_state *ed)
 {
-	return ed->win_w < 980 ? ed->win_w - 32 : 948;
+	return ui_width(ed) < 980 ? (int)ui_width(ed) - 32 : 948;
 }
 static int footer_left(const struct editor_state *ed)
 {
-	return (ed->win_w - footer_width(ed)) / 2;
+	return ((int)ui_width(ed) - footer_width(ed)) / 2;
 }
-static int toolbar_tool_index_at_x(const struct editor_state *ed, int x)
+static int toolbar_tool_index_at_x(const struct editor_state *ed, float x)
 {
 	float local = (x - toolbar_left(ed)) / chrome_scale(ed) - 12;
 	int index = (int)(local / 38);
@@ -2213,8 +2246,9 @@ static int toolbar_tool_index_at_x(const struct editor_state *ed, int x)
 }
 
 static cui_rect popup_rect(const struct editor_state *ed);
-static int chrome_hit(const struct editor_state *ed, int x, int y)
+static int chrome_hit(const struct editor_state *ed, int sx, int sy)
 {
+	float density = ui_scale(ed), x = sx / density, y = sy / density;
 	if (ed->popup) {
 		cui_rect rect = popup_rect(ed);
 		if (x >= rect.x && x < rect.x + rect.w && y >= rect.y &&
@@ -2240,11 +2274,11 @@ static int chrome_hit(const struct editor_state *ed, int x, int y)
 		if (local >= 924 && local < 1110)
 			return 16;
 	}
-	int fx = footer_left(ed), fw = footer_width(ed),
-	    fy = ed->win_h - footer_height(ed) - 16;
+	int fx = footer_left(ed), fw = footer_width(ed);
+	float fy = footer_top(ed);
 	if (y >= fy + 6 && y < fy + 38) {
 		if(x>=fx+8 && x<fx+(fw<450?84:104))return 24;
-		int relative = x - fx - fw;
+		float relative = x - fx - fw;
 		if (relative >= -282 && relative < -250)
 			return 17;
 		if (relative >= -176 && relative < -144)
@@ -2361,7 +2395,7 @@ static void top_box(struct editor_state *ed, const char *id, float x, float y,
 		    cui_color fg)
 {
 	float s = chrome_scale(ed);
-	if(!strcmp(id,"toolbar")) {w=toolbar_rows(ed)==2?520:TOOLBAR_WIDTH;h=64*toolbar_rows(ed);}
+	if(!strcmp(id,"toolbar")) {w=toolbar_width(ed);h=TOOLBAR_HEIGHT*toolbar_rows(ed);}
  else {x-=108;if(toolbar_rows(ed)==2 && x>=504) {x-=504;y+=64;}}
  ui_box(chrome, id, toolbar_left(ed) + x * s, TOOLBAR_Y + y * s, w * s,
 	       h * s, bg, text, fg, 14 * s);
@@ -2374,11 +2408,12 @@ static cui_rect popup_rect(const struct editor_state *ed)
 {
 	float s = chrome_scale(ed),
 	      x = toolbar_left(ed) + (ed->popup == 1 ? 516 : 554) * s - 110;
-	if (x > ed->win_w - 284)
-		x = ed->win_w - 284;
+	if (x > ui_width(ed) - 284)
+		x = ui_width(ed) - 284;
 	if (x < 12)
 		x = 12;
-	return (cui_rect){x, TOOLBAR_Y + TOOLBAR_HEIGHT * toolbar_rows(ed) * s + 10, 272, 296};
+	float y = fminf(toolbar_bottom(ed) + 10, ui_height(ed) - 308);
+	return (cui_rect){x, fmaxf(12, y), 272, 296};
 }
 static int size_options(const struct editor_state *ed, int values[8])
 {
@@ -2464,14 +2499,16 @@ static int popup_click(struct editor_state *ed, int x, int y)
 	if (!ed->popup)
 		return 0;
 	cui_rect rect = popup_rect(ed);
-	int px = x - rect.x, py = y - rect.y;
-	if (px < 0 || py < 0 || px >= rect.w || py >= rect.h) {
+	float density = ui_scale(ed);
+	float local_x = x / density - rect.x, local_y = y / density - rect.y;
+	if (local_x < 0 || local_y < 0 || local_x >= rect.w || local_y >= rect.h) {
 		int hit = chrome_hit(ed, x, y);
 		if (hit == 13 || hit == 14 || hit == 24)
 			return 0;
 		ed->popup = 0;
 		return hit < 0;
 	}
+	int px = local_x, py = local_y;
 	if(ed->popup==3) {
         int row=(py-44)/26;
         if(py>=44 && row>=0 && (size_t)row<THEME_COUNT && py<44+26*(int)THEME_COUNT) {
@@ -2697,49 +2734,62 @@ static void paint_chrome_label(cairo_t *cr,const struct chrome_label *label)
 
 static cui_rect help_rect(const struct editor_state *ed)
 {
- return (cui_rect){(ed->win_w-fminf(700,ed->win_w-48))/2,(ed->win_h-560)/2,fminf(700,ed->win_w-48),560};
+	float height = fminf(560, ui_height(ed) - 32);
+	float width = fminf(700 * height / 560, ui_width(ed) - 48);
+	return (cui_rect){(ui_width(ed) - width) / 2,
+			  (ui_height(ed) - height) / 2, width, height};
 }
-static void help_row(const char *id,float x,float y,float width,const char *name,const char *key)
+static void help_box(cui_rect card, const char *id, float x, float y, float w,
+		     float h, cui_color bg, const char *text, cui_color fg, float size)
+{
+	float s = card.h / 560;
+	ui_box(chrome, id, card.x + x * s, card.y + y * s, w * s, h * s,
+	       bg, text, fg, size * s);
+}
+static void help_row(cui_rect card,const char *id,float x,float y,float width,const char *name,const char *key)
 {
  char label[64],cap[64];snprintf(label,sizeof label,"%s-label",id);snprintf(cap,sizeof cap,"%s-key",id);
- ui_box(chrome,label,x,y,width-90,28,(cui_color){25,28,35,255},name,(cui_color){205,212,226,255},13);
+ help_box(card,label,x,y,width-90,28,(cui_color){25,28,35,255},name,(cui_color){205,212,226,255},13);
  chrome_labels[chrome_label_count-1].left=1;
- ui_box(chrome,cap,x+width-82,y+2,78,24,(cui_color){39,44,55,255},key,(cui_color){179,202,255,255},12);
+ help_box(card,cap,x+width-82,y+2,78,24,(cui_color){39,44,55,255},key,(cui_color){179,202,255,255},12);
 }
 static void compose_help(struct editor_state *ed)
 {
  if(!ed->show_help)return;
  cui_rect r=help_rect(ed);cui_color bg={25,28,35,255},fg={219,227,242,255},muted={145,157,179,255},blue={179,202,255,255};
- ui_box(chrome,"help-scrim",0,0,ed->win_w,ed->win_h,(cui_color){0,0,0,165},NULL,fg,13);
+ float width = r.w * 560 / r.h;
+ ui_box(chrome,"help-scrim",0,0,ui_width(ed),ui_height(ed),(cui_color){0,0,0,165},NULL,fg,13);
  ui_box(chrome,"help-card",r.x,r.y,r.w,r.h,bg,NULL,fg,13);
- ui_box(chrome,"help-heading",r.x+24,r.y+22,r.w-108,32,bg,"Keyboard shortcuts",fg,21);
+ help_box(r,"help-heading",24,22,width-108,32,bg,"Keyboard shortcuts",fg,21);
  chrome_labels[chrome_label_count-1].left=1;
- ui_box(chrome,"help-close",r.x+r.w-58,r.y+20,34,34,(cui_color){39,44,55,255},"×",fg,21);
- ui_box(chrome,"help-subtitle",r.x+24,r.y+62,r.w-48,24,bg,"Choose a tool, make your mark, then save or copy.",muted,13);
+ help_box(r,"help-close",width-58,20,34,34,(cui_color){39,44,55,255},"×",fg,21);
+ help_box(r,"help-subtitle",24,62,width-48,24,bg,"Choose a tool, make your mark, then save or copy.",muted,13);
  chrome_labels[chrome_label_count-1].left=1;
- float col=(r.w-64)/2,left=r.x+24,right=left+col+16;
- ui_box(chrome,"help-tools-title",left,r.y+112,col,28,bg,"DRAW & MARK",blue,12);
+ float col=(width-64)/2,left=24,right=left+col+16;
+ help_box(r,"help-tools-title",left,112,col,28,bg,"DRAW & MARK",blue,12);
  chrome_labels[chrome_label_count-1].left=1;
- ui_box(chrome,"help-edit-title",right,r.y+112,col,28,bg,"EDIT & FINISH",blue,12);
+ help_box(r,"help-edit-title",right,112,col,28,bg,"EDIT & FINISH",blue,12);
  chrome_labels[chrome_label_count-1].left=1;
  const char *names[]={"Select / Arrow","Line / Pencil","Rectangle / Circle","Text / Number","Highlight / Marker","Blur / Pixelate","Color / Theme","Fill / Outline","Adjust tool size"};
  const char *keys[]={"S / A","L / P","R / O","T / N","H / M","B / X",settings.theme_modifier==Mod4Mask?"C / Super C":"C / Alt C","f / ⇧F","[ / ]"};
  const char *edit[]={"Undo / Redo","Delete selection","Paste text","Copy & close","Copy, keep editing","Save timestamped","Finish text entry","Zoom / Fit","Cancel placement"};
  const char *ekeys[]={"⌃Z / ⇧⌃Z","Del","⌃V","⌃C","⌃Y","⌃S","Enter","+ − / =","X"};
- for(int i=0;i<9;i++){char id[24];snprintf(id,sizeof id,"help-tool-%d",i);help_row(id,left,r.y+154+i*32,col,names[i],keys[i]);snprintf(id,sizeof id,"help-edit-%d",i);help_row(id,right,r.y+154+i*32,col,edit[i],ekeys[i]);}
- ui_box(chrome,"help-tip",r.x+24,r.y+460,r.w-48,28,(cui_color){33,43,62,255},"Shift: square shapes · 45° rotation · proportional resizing",blue,12);
- ui_box(chrome,"help-text-style",r.x+24,r.y+492,r.w-48,24,bg,"Selected text: b/B weight · p/P padding · c/C corners · Shift+1–9 fill",fg,12);
- ui_box(chrome,"help-dismiss",r.x+24,r.y+526,r.w-48,20,bg,"Esc or ? to return to your capture",muted,12);
+ for(int i=0;i<9;i++){char id[24];snprintf(id,sizeof id,"help-tool-%d",i);help_row(r,id,left,154+i*32,col,names[i],keys[i]);snprintf(id,sizeof id,"help-edit-%d",i);help_row(r,id,right,154+i*32,col,edit[i],ekeys[i]);}
+ help_box(r,"help-tip",24,460,width-48,28,(cui_color){33,43,62,255},"Shift: square shapes · 45° rotation · proportional resizing",blue,12);
+ help_box(r,"help-text-style",24,492,width-48,24,bg,"Selected text: b/B weight · p/P padding · c/C corners · Shift+1–9 fill",fg,12);
+ help_box(r,"help-dismiss",24,526,width-48,20,bg,"Esc or ? to return to your capture",muted,12);
 }
 
 static cui_rect about_rect(const struct editor_state *ed)
 {
- float scale=fminf(1,fminf((ed->win_w-32)/560.f,(ed->win_h-32)/500.f));
- return (cui_rect){(ed->win_w-560*scale)/2,(ed->win_h-500*scale)/2,560*scale,500*scale};
+ float scale=fminf(1,fminf((ui_width(ed)-32)/560.f,(ui_height(ed)-32)/500.f));
+ return (cui_rect){(ui_width(ed)-560*scale)/2,(ui_height(ed)-500*scale)/2,560*scale,500*scale};
 }
 static int about_hit(const struct editor_state *ed,int x,int y)
 {
- cui_rect r=about_rect(ed);double s=r.w/560.,px=(x-r.x)/s,py=(y-r.y)/s;
+ cui_rect r=about_rect(ed);
+ float density=ui_scale(ed), s=r.w/560;
+ float px=(x/density-r.x)/s, py=(y/density-r.y)/s;
  if(px<0 || py<0 || px>=560 || py>=500)return -1;
  if((px>=494 && px<536 && py>=20 && py<62) || (px>=32 && px<528 && py>=448 && py<484))return 2;
  if(px>=32 && px<528 && py>=300 && py<354)return 1;
@@ -2756,7 +2806,7 @@ static void compose_about(struct editor_state *ed)
  const struct ui_theme *theme=&settings.themes[ed->theme];
  cui_color bg=theme_color(theme->panel),fg=theme_color(theme->text),accent=theme_color(theme->accent),selected=theme_color(theme->selected),clear={0,0,0,0};
  cui_rect r=about_rect(ed);
- ui_box(chrome,"about-scrim",0,0,ed->win_w,ed->win_h,(cui_color){0,0,0,180},NULL,fg,13);
+ ui_box(chrome,"about-scrim",0,0,ui_width(ed),ui_height(ed),(cui_color){0,0,0,180},NULL,fg,13);
  ui_box(chrome,"about-card",r.x,r.y,r.w,r.h,bg,NULL,fg,13);
  about_box(ed,"about-hero",16,16,528,218,selected,NULL,fg,13);
  about_box(ed,"about-eyebrow",112,30,336,24,clear,"CAPTURE A LITTLE. SAY A LOT.",accent,10);
@@ -2822,15 +2872,26 @@ static double monotonic_seconds(void)
  struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
  return now.tv_sec+now.tv_nsec/1e9;
 }
-static void copy_chrome(struct editor_state *ed,Drawable source,Drawable target)
+static void copy_ui_rect(struct editor_state *ed, Drawable source, Drawable target,
+			 float x, float y, float width, float height)
 {
- int left=toolbar_left(ed),width=lround((toolbar_rows(ed)==2?520:TOOLBAR_WIDTH)*chrome_scale(ed));
- XCopyArea(ed->dpy,source,target,ed->gc,left-1,TOOLBAR_Y-1,width+2,lround(TOOLBAR_HEIGHT*toolbar_rows(ed)*chrome_scale(ed))+2,left-1,TOOLBAR_Y-1);
- int fx=footer_left(ed),fy=ed->win_h-footer_height(ed)-16;
- XCopyArea(ed->dpy,source,target,ed->gc,fx-1,fy-1,footer_width(ed)+2,footer_height(ed)+2,fx-1,fy-1);
+	float density = ui_scale(ed);
+	int left = floorf((x - 1) * density), top = floorf((y - 1) * density);
+	int right = ceilf((x + width + 1) * density);
+	int bottom = ceilf((y + height + 1) * density);
+	XCopyArea(ed->dpy, source, target, ed->gc, left, top, right - left,
+		  bottom - top, left, top);
 }
 
-static void paint_chrome_icons(cairo_t *cr,struct editor_state *ed,int left,float s,int fx,int fw,int fy)
+static void copy_chrome(struct editor_state *ed, Drawable source, Drawable target)
+{
+	copy_ui_rect(ed, source, target, toolbar_left(ed), TOOLBAR_Y,
+		     toolbar_width(ed) * chrome_scale(ed), toolbar_bottom(ed) - TOOLBAR_Y);
+	copy_ui_rect(ed, source, target, footer_left(ed), footer_top(ed),
+		     footer_width(ed), footer_height(ed));
+}
+
+static void paint_chrome_icons(cairo_t *cr,struct editor_state *ed,int left,float s,int fx,int fw,float fy)
 {
 	for (int i = 0; i < tool_count(); i++)
 		tool_icon(cr, i, left + (18 + i * 38) * s, TOOLBAR_Y + 20 * s,
@@ -2889,8 +2950,8 @@ static void draw_status(struct editor_state *ed)
 		  hover = {39, 44, 56, 255};
 	float s = chrome_scale(ed);
  chrome_label_count=0;
-	int left = toolbar_left(ed), fw = footer_width(ed),
-	    fx = footer_left(ed), fy = ed->win_h - footer_height(ed) - 16;
+	int left = toolbar_left(ed), fw = footer_width(ed), fx = footer_left(ed);
+	float fy = footer_top(ed), width = ui_width(ed), height = ui_height(ed);
 	int i;
 	size_t j;
 	char msg[256];
@@ -2899,10 +2960,10 @@ static void draw_status(struct editor_state *ed)
 						 .max_commands = 1024,
 						 .frame_bytes = 65536,
 						 .measure = chrome_measure});
-	if (!chrome || !cui_begin_frame(chrome, ed->win_w, ed->win_h, 0))
+	if (!chrome || !cui_begin_frame(chrome, width, height, 0))
 		return;
 	cui_begin_box(chrome, cui_id_from(chrome, "root"),
-		      (cui_box){.width = ed->win_w, .height = ed->win_h});
+		      (cui_box){.width = width, .height = height});
 	top_box(ed, "toolbar", 0, 0, TOOLBAR_WIDTH, 64, panel, NULL, fg);
 
 	for (i = 0; i < tool_count(); i++) {
@@ -2994,13 +3055,22 @@ static void draw_status(struct editor_state *ed)
 		    "Marker · M",      "Pixelate · X", "Blur · B",
 		    "Color picker · C"};
 		ui_box(chrome, "tooltip",
-		       fminf(ed->win_w-158,fmaxf(12,left + (30 + ed->toolbar_hover * 38) * s-73)),
+		       fminf(width-158,fmaxf(12,left + (30 + ed->toolbar_hover * 38) * s-73)),
 		       TOOLBAR_Y + (64*toolbar_rows(ed)+10) * s, 146, 34, panel,
 		       tips[ed->toolbar_hover], fg, 13);
 	}
- if(!ed->popup && !(ed->show_help || ed->show_about) && (ed->chrome_hover==21 || ed->chrome_hover==23))ui_box(chrome,"fill-tooltip",left+(759-108)*s-70,TOOLBAR_Y+(64*toolbar_rows(ed)+10)*s,140,34,panel,ed->chrome_hover==21?(ed->outline_mode?"Outline on · Shift F":"Outline off · Shift F"):(ed->gradient_mode?"Gradient fill · f / g":"Flat fill · f / g"),fg,13);
+ if (!ed->popup && !ed->show_help && !ed->show_about &&
+     (ed->chrome_hover == 21 || ed->chrome_hover == 23)) {
+     float center = ed->chrome_hover == 21 ? 742.5f : 775.5f;
+     float x = left + (center - 108 - (toolbar_rows(ed) == 2 ? 504 : 0)) * s - 70;
+     const char *tip = ed->chrome_hover == 21 ?
+         (ed->outline_mode ? "Outline on · Shift F" : "Outline off · Shift F") :
+         (ed->gradient_mode ? "Gradient fill · f / g" : "Flat fill · f / g");
+     ui_box(chrome, "fill-tooltip", fminf(width - 152, fmaxf(12, x)),
+            toolbar_bottom(ed) + 10, 140, 34, panel, tip, fg, 13);
+ }
  if(!ed->show_about && !ed->show_help && !ed->popup && (ed->chrome_hover==20 || ed->chrome_hover==25))
-     ui_box(chrome,"footer-tip",fminf(ed->win_w-180,fx+fw-170),fy-42,164,32,panel,ed->chrome_hover==20?"Shortcuts · ?":"About s2",fg,12);
+     ui_box(chrome,"footer-tip",fminf(width-180,fx+fw-170),fy-42,164,32,panel,ed->chrome_hover==20?"Shortcuts · ?":"About s2",fg,12);
 	draw_popup(ed,panel,fg,accent,active);
  size_t modal_label_start=chrome_label_count;
  compose_help(ed);compose_about(ed);
@@ -3010,11 +3080,13 @@ static void draw_status(struct editor_state *ed)
 	    ed->dpy, ed->backbuf, DefaultVisual(ed->dpy, ed->screen), ed->win_w,
 	    ed->win_h);
 	cairo_t *cr = cairo_create(surface);
+	float density = ui_scale(ed);
+	cairo_scale(cr, density, density);
  int chrome_painted=0;
 	for (j = 0; j < list.count; j++) {
 		const cui_draw_command *c = &list.commands[j];
         if(!chrome_painted && (ed->show_help || ed->show_about) && c->type==CUI_DRAW_RECT &&
-           c->bounds.x==0 && c->bounds.y==0 && c->bounds.w==ed->win_w && c->bounds.h==ed->win_h && c->color.a<255) {
+           c->bounds.x==0 && c->bounds.y==0 && c->bounds.w==width && c->bounds.h==height && c->color.a<255) {
             for(size_t li=0;li<modal_label_start;li++)paint_chrome_label(cr,&chrome_labels[li]);
             paint_chrome_icons(cr,ed,left,s,fx,fw,fy);chrome_painted=1;
         }
@@ -3039,7 +3111,7 @@ static void draw_status(struct editor_state *ed)
                 if(rgb==chrome_theme->panel && c->color.a==255) {
                     double gy=c->bounds.y<toolbar_bottom(ed)?TOOLBAR_Y:fy;
                     double gh=gy==TOOLBAR_Y?TOOLBAR_HEIGHT*toolbar_rows(ed):footer_height(ed);
-                    gradient_source_strength(cr,rgb,gy==TOOLBAR_Y?left:fx,gy,(gy==TOOLBAR_Y?left+(toolbar_rows(ed)==2?520:TOOLBAR_WIDTH)*s:fx+fw),gy+gh,1.,.4);
+                    gradient_source_strength(cr,rgb,gy==TOOLBAR_Y?left:fx,gy,(gy==TOOLBAR_Y?left+toolbar_width(ed)*s:fx+fw),gy+gh,1.,.4);
                 }
                 cairo_fill(cr);
             }
@@ -3134,8 +3206,9 @@ selection_geometry(struct editor_state *ed, const struct action *a, int *corners
 	tmy = (corners[1] + corners[3]) / 2.0;
 	upx = sinr;
 	upy = -cosr;
-	handle[0] = (int)lround(tmx + upx * ROTATE_HANDLE_OFFSET);
-	handle[1] = (int)lround(tmy + upy * ROTATE_HANDLE_OFFSET);
+	float offset = ROTATE_HANDLE_OFFSET * ui_scale(ed);
+	handle[0] = (int)lround(tmx + upx * offset);
+	handle[1] = (int)lround(tmy + upy * offset);
 }
 
 static struct action *selected_connector(struct editor_state *ed)
@@ -3156,7 +3229,7 @@ static int curve_handle_position(struct editor_state *ed,int *x,int *y)
 static int curve_handle_hit(struct editor_state *ed,int x,int y)
 {
  int hx,hy;if(!curve_handle_position(ed,&hx,&hy))return 0;
- return (x-hx)*(x-hx)+(y-hy)*(y-hy)<=100;
+ return hypot(x - hx, y - hy) <= 10 * ui_scale(ed);
 }
 static void curve_to_pointer(struct editor_state *ed,int x,int y,unsigned state)
 {
@@ -3201,8 +3274,7 @@ rotation_handle_hit(struct editor_state *ed, int sx, int sy)
 			   handle);
 	dx = sx - handle[0];
 	dy = sy - handle[1];
-	return dx * dx + dy * dy <=
-	       (ROTATE_HANDLE_RADIUS + 3) * (ROTATE_HANDLE_RADIUS + 3);
+	return hypot(dx, dy) <= (ROTATE_HANDLE_RADIUS + 3) * ui_scale(ed);
 }
 
 static int action_is_resizable(enum action_type t)
@@ -3218,7 +3290,8 @@ static int resize_handle_hit(struct editor_state *ed, int x, int y)
  struct action *a=&ed->actions.items[ed->selected_idx];
  if(!action_is_resizable(a->type))return -1;
  int corners[8],handle[2];selection_geometry(ed,a,corners,handle);
- for(int i=0;i<4;i++)if(abs(x-corners[i*2])<=7 && abs(y-corners[i*2+1])<=7)return i;
+ float radius = 7 * ui_scale(ed);
+ for(int i=0;i<4;i++)if(abs(x-corners[i*2])<=radius && abs(y-corners[i*2+1])<=radius)return i;
  return -1;
 }
 
@@ -3556,6 +3629,8 @@ static void render_frame(struct editor_state *ed)
 XCopyArea(ed->dpy,ed->backbuf,ed->win,ed->gc,dx,dy,dw,dh,dx,dy);
  if(partial)copy_chrome(ed,ed->backbuf,ed->win);
  if(ed->show_help || ed->show_about){XFlush(ed->dpy);return;}
+	float density = ui_scale(ed);
+	int resize_radius = lroundf(4 * density), rotate_radius = lroundf(ROTATE_HANDLE_RADIUS * density);
 	unsigned long selection_color = settings.selection_bbox_color;
 	if (selection_color == SELECTION_THEME_ACCENT)
 		selection_color = settings.themes[ed->theme].accent;
@@ -3583,9 +3658,9 @@ XCopyArea(ed->dpy,ed->backbuf,ed->win,ed->gc,dx,dy,dw,dh,dx,dy);
 			if(ed->sel_len==1 && action_is_resizable(sa->type)) {
                 for(int corner=0;corner<4;corner++) {
                     XSetForeground(ed->dpy,ed->gc,settings.themes[ed->theme].panel);
-                    XFillRectangle(ed->dpy,ed->win,ed->gc,corners[corner*2]-4,corners[corner*2+1]-4,8,8);
+                    XFillRectangle(ed->dpy,ed->win,ed->gc,corners[corner*2]-resize_radius,corners[corner*2+1]-resize_radius,2*resize_radius,2*resize_radius);
                     XSetForeground(ed->dpy,ed->gc,selection_color);
-                    XDrawRectangle(ed->dpy,ed->win,ed->gc,corners[corner*2]-4,corners[corner*2+1]-4,8,8);
+                    XDrawRectangle(ed->dpy,ed->win,ed->gc,corners[corner*2]-resize_radius,corners[corner*2+1]-resize_radius,2*resize_radius,2*resize_radius);
                 }
             }
             /* rotation handle only when a single object is selected
@@ -3602,10 +3677,10 @@ XCopyArea(ed->dpy,ed->backbuf,ed->win,ed->gc,dx,dy,dw,dh,dx,dy);
 				XDrawArc(ed->dpy,
 				         ed->win,
 				         ed->gc,
-				         handle[0] - ROTATE_HANDLE_RADIUS,
-				         handle[1] - ROTATE_HANDLE_RADIUS,
-				         (unsigned int)(ROTATE_HANDLE_RADIUS * 2),
-				         (unsigned int)(ROTATE_HANDLE_RADIUS * 2),
+				         handle[0] - rotate_radius,
+				         handle[1] - rotate_radius,
+				         (unsigned int)(rotate_radius * 2),
+				         (unsigned int)(rotate_radius * 2),
 				         0,
 				         360 * 64);
 			}
@@ -3614,7 +3689,8 @@ XCopyArea(ed->dpy,ed->backbuf,ed->win,ed->gc,dx,dy,dw,dh,dx,dy);
     {
         int hx,hy;
         if(ed->tool==TOOL_SELECT && curve_handle_position(ed,&hx,&hy)) {
-            XPoint diamond[]={{hx,hy-6},{hx+6,hy},{hx,hy+6},{hx-6,hy},{hx,hy-6}};
+            int radius = lroundf(6 * density);
+            XPoint diamond[]={{hx,hy-radius},{hx+radius,hy},{hx,hy+radius},{hx-radius,hy},{hx,hy-radius}};
             XSetForeground(ed->dpy,ed->gc,settings.themes[ed->theme].panel);
             XFillPolygon(ed->dpy,ed->win,ed->gc,diamond,4,Convex,CoordModeOrigin);
             XSetForeground(ed->dpy,ed->gc,selection_color);
@@ -4924,6 +5000,108 @@ static Cursor hand_cursor(struct editor_state *ed,const unsigned char *bits,cons
  XFreePixmap(ed->dpy,source);XFreePixmap(ed->dpy,outline);return cursor;
 }
 
+static uint32_t xsettings_card32(const unsigned char *bytes, int byte_order)
+{
+	uint32_t value;
+	memcpy(&value, bytes, sizeof(value));
+	return byte_order == LSBFirst ? GUINT32_FROM_LE(value) : GUINT32_FROM_BE(value);
+}
+
+static double xsettings_dpi(const unsigned char *bytes, size_t length)
+{
+	static const char key[] = "Xft/DPI";
+	if (length < 12 || (bytes[0] != LSBFirst && bytes[0] != MSBFirst))
+		return 0;
+
+	int byte_order = bytes[0];
+	uint32_t count = xsettings_card32(bytes + 8, byte_order);
+	size_t offset = 12;
+	for (uint32_t i = 0; i < count && length - offset >= 8; i++) {
+		unsigned char type = bytes[offset];
+		uint16_t name_length;
+		memcpy(&name_length, bytes + offset + 2, sizeof(name_length));
+		name_length = byte_order == LSBFirst ? GUINT16_FROM_LE(name_length)
+						    : GUINT16_FROM_BE(name_length);
+		const unsigned char *name = bytes + offset + 4;
+		size_t header_length = 8 + ((name_length + 3u) & ~3u);
+		if (header_length > length - offset)
+			break;
+		offset += header_length;
+
+		if (type == 0 && length - offset >= 4) {
+			if (name_length == sizeof(key) - 1 && !memcmp(name, key, sizeof(key) - 1)) {
+				uint32_t dpi = xsettings_card32(bytes + offset, byte_order);
+				return dpi <= INT32_MAX ? dpi / 1024.0 : 0;
+			}
+			offset += 4;
+		} else if (type == 1 && length - offset >= 4) {
+			size_t string_length = xsettings_card32(bytes + offset, byte_order);
+			offset += 4;
+			if (string_length > length - offset)
+				break;
+			size_t padded_length = (string_length + 3u) & ~(size_t)3;
+			if (padded_length > length - offset)
+				break;
+			offset += padded_length;
+		} else if (type == 2 && length - offset >= 8) {
+			offset += 8;
+		} else {
+			break;
+		}
+	}
+	return 0;
+}
+
+static double read_xsettings_dpi(Display *display, int screen)
+{
+	char name[32];
+	snprintf(name, sizeof(name), "_XSETTINGS_S%d", screen);
+	Atom selection = XInternAtom(display, name, True);
+	Atom property = XInternAtom(display, "_XSETTINGS_SETTINGS", True);
+	if (selection == None || property == None)
+		return 0;
+
+	Atom type;
+	int format;
+	unsigned long count, remaining;
+	unsigned char *bytes = NULL;
+	int status = BadWindow;
+	/* Keep the settings manager's window alive across the two requests. */
+	XGrabServer(display);
+	Window owner = XGetSelectionOwner(display, selection);
+	if (owner != None)
+		status = XGetWindowProperty(display, owner, property, 0, 16384, False,
+					    property, &type, &format, &count, &remaining, &bytes);
+	XUngrabServer(display);
+	XFlush(display);
+
+	double dpi = 0;
+	if (status == Success && type == property && format == 8 && remaining == 0 && bytes)
+		dpi = xsettings_dpi(bytes, count);
+	if (bytes)
+		XFree(bytes);
+	return dpi;
+}
+
+static float read_session_scale(Display *display, int screen)
+{
+	double dpi = 0;
+	const char *resource = XGetDefault(display, "Xft", "dpi");
+	if (resource) {
+		char *end;
+		double value = g_ascii_strtod(resource, &end);
+		if (end != resource) {
+			while (g_ascii_isspace(*end))
+				end++;
+			if (!*end && isfinite(value) && value > 0)
+				dpi = value;
+		}
+	}
+	if (dpi <= 0)
+		dpi = read_xsettings_dpi(display, screen);
+	return dpi > 0 ? fmax(0.5, fmin(8, dpi / 96.0)) : 1;
+}
+
 static int x11_setup(struct editor_state *ed)
 {
 	Visual *vis;
@@ -4936,6 +5114,7 @@ static int x11_setup(struct editor_state *ed)
 		return -1;
 	}
 	ed->screen = DefaultScreen(ed->dpy);
+	ed->session_scale = read_session_scale(ed->dpy, ed->screen);
 	depth = DefaultDepth(ed->dpy, ed->screen);
 	vis = DefaultVisual(ed->dpy, ed->screen);
 	ed->cmap = DefaultColormap(ed->dpy, ed->screen);
@@ -4945,33 +5124,21 @@ static int x11_setup(struct editor_state *ed)
 
 	{
 		XSizeHints hints = {0};
-		int min_w = 400;
-		int min_h = 320;
+		float scale = ed->session_scale;
+		int padding = lroundf(settings.window_padding * scale);
 		int max_w =
-		    DisplayWidth(ed->dpy, ed->screen) - settings.window_padding * 2;
+		    DisplayWidth(ed->dpy, ed->screen) - padding * 2;
 		int max_h =
-		    DisplayHeight(ed->dpy, ed->screen) - settings.window_padding * 2;
-		int pref_w = ed->img->width + 120;
-        if(pref_w<720)pref_w=720;
-		int pref_h = ed->img->height + ed->status_h + ed->status_pad +
-			     settings.window_padding * 2;
-		int win_w;
-		int win_h;
-        if(pref_h<700)pref_h=700;
-		if (max_w < min_w) {
-			max_w = min_w;
-		}
-		if (max_h < min_h) {
-			max_h = min_h;
-		}
-		win_w = pref_w > min_w ? pref_w : min_w;
-		win_h = pref_h > min_h ? pref_h : min_h;
-		if (win_w > max_w) {
-			win_w = max_w;
-		}
-		if (win_h > max_h) {
-			win_h = max_h;
-		}
+		    DisplayHeight(ed->dpy, ed->screen) - padding * 2;
+		max_w = MAX(1, max_w);
+		max_h = MAX(1, max_h);
+		int min_w = MIN(max_w, lroundf(MIN_WINDOW_WIDTH * scale));
+		int min_h = MIN(max_h, lroundf(MIN_WINDOW_HEIGHT * scale));
+		int pref_w = ed->img->width + lroundf(120 * scale);
+		int pref_h = ed->img->height + lroundf((ed->status_h + ed->status_pad) * scale)
+			     + padding * 2;
+		int win_w = MIN(max_w, MAX(pref_w, lroundf(720 * scale)));
+		int win_h = MIN(max_h, MAX(pref_h, lroundf(700 * scale)));
 		ed->win_w = win_w;
 		ed->win_h = win_h;
 		ed->win = XCreateSimpleWindow(ed->dpy,
@@ -5294,7 +5461,9 @@ static void resize_selected_to_pointer(struct editor_state *ed, int sx, int sy, 
 static void handle_button_press(struct editor_state *ed, XButtonEvent *bev)
 {
  ed->pointer_x=bev->x;ed->pointer_y=bev->y;
- if((bev->state&ControlMask) && !(ed->show_help || ed->show_about) && !ed->popup && chrome_hit(ed,bev->x,bev->y)<0 && bev->y>=toolbar_bottom(ed) && bev->y<ed->win_h-footer_height(ed)-16) {
+ float density = ui_scale(ed), y = bev->y / density;
+ int in_workspace = y >= toolbar_bottom(ed) + 8 && y < footer_top(ed);
+ if((bev->state&ControlMask) && !(ed->show_help || ed->show_about) && !ed->popup && chrome_hit(ed,bev->x,bev->y)<0 && in_workspace) {
      ed->control_down=1;
      if(bev->button==Button4 || bev->button==Button5) {
          set_zoom_at(ed,ed->scale*(bev->button==Button4?1.15f:1/1.15f),bev->x,bev->y);
@@ -5312,7 +5481,14 @@ static void handle_button_press(struct editor_state *ed, XButtonEvent *bev)
 	}
  if(ed->show_about){int hit=about_hit(ed,bev->x,bev->y);if(hit==-1 || hit==2)ed->show_about=0;else if(hit==1){ed->about_focus=1;open_about_repo(ed);}return;}
  if(popup_click(ed,bev->x,bev->y))return;
- if(ed->show_help){cui_rect r=help_rect(ed);if(bev->x<r.x || bev->x>r.x+r.w || bev->y<r.y || bev->y>r.y+r.h || (bev->x>=r.x+r.w-62 && bev->y<r.y+60))ed->show_help=0;return;}
+ if (ed->show_help) {
+     cui_rect r = help_rect(ed);
+     float x = bev->x / density, s = r.h / 560;
+     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h ||
+         (x >= r.x + r.w - 62 * s && y < r.y + 60 * s))
+         ed->show_help = 0;
+     return;
+ }
 	int hit = chrome_hit(ed, bev->x, bev->y);
 	if (hit >= 0) {
 		if (hit < 13) {
@@ -5357,8 +5533,7 @@ static void handle_button_press(struct editor_state *ed, XButtonEvent *bev)
 		}
 		return;
 	}
-	if (bev->y < TOOLBAR_Y + TOOLBAR_HEIGHT * toolbar_rows(ed) * chrome_scale(ed) + 8 ||
-	    bev->y >= ed->win_h - footer_height(ed) - 16)
+	if (!in_workspace)
 		return;
  /* Handles can extend beyond the capture; hit-test them before canvas bounds. */
  if(ed->picker_active) {

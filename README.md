@@ -40,6 +40,8 @@ The script manages `$HOME/.local/bin/s2`. Put `$HOME/.local/bin` on your PATH be
 
 Running s2 requires X11. Install `xclip` for clipboard operations, `xdg-open` to open the repository link, and a capture tool such as `maim` if you want to select an area of the screen.
 
+s2 reads the session's `Xft.dpi` resource when it opens. It falls back to the desktop's `Xft/DPI` XSETTINGS value, then to 96 DPI (1×). A setting of 144 DPI gives the interface 1.5× scaling. The canvas zoom and exported image dimensions still use capture pixels.
+
 ## Build and install
 
 Requires a C11 compiler, Make, CMake, Python 3 (with HTTPS support), pkg-config, X11/Xft/FreeType, Fontconfig, libpng, GLib, Pango, Cairo, and HarfBuzz. Clipboard operations use `xclip`; repository links use `xdg-open`. `maim` and `slop` are optional capture tools.
@@ -144,12 +146,13 @@ make test-text test-blur
 python3 tests/exit-codes.py
 python3 tests/about.py
 python3 tests/connectors.py
+python3 tests/dpi.py
 python3 tests/smoke.py
 # Optional 4K motion/performance comparison:
 python3 tests/motion.py
 ```
 
-Native checks require Xvfb, xdotool, xclip, and ImageMagick's `import`. They run on private virtual displays, never on your desktop. The About test stubs the browser launcher. See [`tests/PERFORMANCE.md`](tests/PERFORMANCE.md) for measurement limitations and [`assets/README.md`](assets/README.md) for asset provenance.
+Native checks require Xvfb, xdotool, xprop, xclip, and ImageMagick. They run on private virtual displays, never on your desktop. The About test stubs the browser launcher. See [`tests/PERFORMANCE.md`](tests/PERFORMANCE.md) for measurement limitations and [`assets/README.md`](assets/README.md) for asset provenance.
 
 Regenerate the documentation images with `python3 scripts/render_screenshots.py` (also requires Pillow). It renders synthetic code on a private display; no real workspace contents are captured.
 
