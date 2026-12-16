@@ -44,7 +44,7 @@ jobs:
         run: |
           mkdir -p dist
           docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/out" \
-            alpine:3.23 sh /src/scripts/build-static.sh /out
+            public.ecr.aws/docker/library/alpine:3.23 sh /src/scripts/build-static.sh /out
           install -m 755 "dist/s2-linux-$ARCH" s2
           test "$(./s2 -v)" = "s2-${TAG#v}"
       - name: Run the editor on an isolated X11 server
