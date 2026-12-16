@@ -18,6 +18,7 @@ concurrency:
 
 env:
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
+  ALPINE_VERSION: 3.23.8
 
 jobs:
   build:
@@ -28,8 +29,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {arch: x86_64, runner: ubuntu-24.04}
-          - {arch: aarch64, runner: ubuntu-24.04-arm}
+          - arch: x86_64
+            runner: ubuntu-24.04
+            rootfs_sha256: 56e2810205c17a5dff78cdd7b2c2af4ccdef16f18d765d5bb0f527438b136676
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            rootfs_sha256: 3f1bd6811370264cc363bb991ff15ac67621b239ea6e25ff2eb22af3d0641473
     steps:
       - name: Validate release tag
         run: '[[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]'
@@ -41,10 +46,16 @@ jobs:
       - name: Build and verify the static executable
         env:
           ARCH: ${{ matrix.arch }}
+          ROOTFS_SHA256: ${{ matrix.rootfs_sha256 }}
         run: |
+          rootfs="$RUNNER_TEMP/alpine-minirootfs.tar.gz"
+          curl -fsSL --retry 3 -o "$rootfs" \
+            "https://dl-cdn.alpinelinux.org/alpine/v${ALPINE_VERSION%.*}/releases/$ARCH/alpine-minirootfs-$ALPINE_VERSION-$ARCH.tar.gz"
+          printf '%s  %s\n' "$ROOTFS_SHA256" "$rootfs" | sha256sum -c -
+          docker import "$rootfs" "s2-release-alpine:$ALPINE_VERSION"
           mkdir -p dist
-          docker run --rm -v "$PWD:/src:ro" -v "$PWD/dist:/out" \
-            public.ecr.aws/docker/library/alpine:3.23 sh /src/scripts/build-static.sh /out
+          docker run --rm --pull=never -v "$PWD:/src:ro" -v "$PWD/dist:/out" \
+            "s2-release-alpine:$ALPINE_VERSION" sh /src/scripts/build-static.sh /out
           install -m 755 "dist/s2-linux-$ARCH" s2
           test "$(./s2 -v)" = "s2-${TAG#v}"
       - name: Run the editor on an isolated X11 server
